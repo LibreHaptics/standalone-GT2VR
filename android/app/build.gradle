@@ -1,14 +1,50 @@
 plugins { id 'com.android.application' }
+
+def keystoreProps = new Properties()
+def rootKeystoreFile = rootProject.file('../keystore.properties')
+def androidKeystoreFile = rootProject.file('keystore.properties')
+if (rootKeystoreFile.exists()) {
+    rootKeystoreFile.withInputStream { keystoreProps.load(it) }
+} else if (androidKeystoreFile.exists()) {
+    androidKeystoreFile.withInputStream { keystoreProps.load(it) }
+}
+
+def propOrKeystore = { String cliProp, String fileProp ->
+    def v = project.findProperty(cliProp)?.toString()?.trim()
+    if (v) return v
+    def fv = keystoreProps.getProperty(fileProp)?.trim()
+    return fv ? fv : null
+}
+
+def releaseStorePath = propOrKeystore('key.store', 'storeFile')
+def releaseStorePassword = propOrKeystore('key.store.password', 'storePassword')
+def releaseKeyAlias = propOrKeystore('key.alias', 'keyAlias')
+def releaseKeyPassword = propOrKeystore('key.alias.password', 'keyPassword')
+
+def resolvedKeystoreFile = releaseStorePath ? {
+    def direct = file(releaseStorePath)
+    direct.exists() ? direct : rootProject.file("../${releaseStorePath}")
+}() : null
+
+def hasReleaseSigning = resolvedKeystoreFile != null &&
+    resolvedKeystoreFile.exists() &&
+    releaseStorePassword &&
+    releaseKeyAlias &&
+    releaseKeyPassword
+
+def requestedNdk = project.findProperty('ndkVersion')?.toString()?.trim()
+def resolvedNdkVersion = requestedNdk ? requestedNdk : '27.2.12479018'
+
 android {
     namespace 'io.github.gt2pc.quest'
     compileSdk 35
-    ndkVersion '27.2.12479018'
+    ndkVersion resolvedNdkVersion
     defaultConfig {
         applicationId 'io.github.gt2pc.quest'
         minSdk 32
         targetSdk 32
-        versionCode 62
-        versionName '1.1.1'
+        versionCode 63
+        versionName '1.1.1.1'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', '-DBUILD_TESTING=OFF'; targets 'gt2game' } }
     }
@@ -16,6 +52,16 @@ android {
     lint { disable 'ExpiredTargetSdkVersion' }
     buildFeatures { prefab true }
     externalNativeBuild { cmake { path file('../../CMakeLists.txt'); version '3.22.1' } }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile resolvedKeystoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
     buildTypes {
         debug {
             externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo' } }
@@ -23,6 +69,7 @@ android {
         release {
             debuggable false
             minifyEnabled false
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
         }
     }

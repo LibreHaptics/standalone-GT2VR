@@ -63,6 +63,7 @@
 #include "settings_screen.h"
 #include "title_attract.h"
 #include "title_mode.h"
+#include "VrLibreHaptics.h"
 #include "platform/os/keys.h"
 #include "platform/os/paths.h"
 
@@ -173,6 +174,157 @@ gt2::raceui::RaceEndState RaceEndOf(const sim::RaceSim& race, const RaceFlow& fl
         });
     }
     return s;
+}
+
+uint8_t MapGt2WheelSurface(uint8_t surface) {
+    switch (surface) {
+    case 0: return LH_GT2_SURFACE_TARMAC;
+    case 1: return LH_GT2_SURFACE_KERB;
+    case 2: return LH_GT2_SURFACE_GRASS;
+    case 3: return LH_GT2_SURFACE_GRAVEL;
+    case 4: return LH_GT2_SURFACE_SAND;
+    case 5:
+    case 6: return LH_GT2_SURFACE_GRAVEL;
+    default: return LH_GT2_SURFACE_OTHER;
+    }
+}
+
+LH_GT2_TelemetryFrame BuildLibreHapticsFrame(
+    const sim::RaceSim& race,
+    size_t localCar,
+    bool isDrivingActive,
+    float dtSec,
+    int8_t countdownStep,
+    int totalLaps,
+    const int32_t prevVel[3],
+    bool hasPrevVel) {
+    LH_GT2_TelemetryFrame f{};
+    f.isDrivingActive = isDrivingActive;
+    f.dtSec = dtSec;
+    f.countdownStep = countdownStep;
+    f.totalLaps = totalLaps;
+
+    const sim::Car& car = race.CarAt(localCar);
+    const sim::CarBody& body = car.body;
+
+    f.rpm = float(body.engineRpm);
+    f.redlineRpm = float(body.revLimitRpm);
+    f.idleRpm = float(body.idleRpm);
+    f.engineLoad = std::clamp(float(body.engineLoad) / 4096.0f, 0.0f, 1.0f);
+    f.revLimiterActive = (body.revLimiterActive != 0);
+
+    f.gear = race.WheelInNeutral(localCar) ? 0 : (body.gear == 0 ? -1 : int(body.gear));
+    f.throttle = std::clamp(float(body.throttle) / 4096.0f, 0.0f, 1.0f);
+    f.brake = std::clamp(float(body.brake) / 4096.0f, 0.0f, 1.0f);
+    f.speedMps = std::abs(float(body.forwardSpeed)) / 4096.0f;
+    f.longAccelMps2 = float(body.forwardAccel) / 4096.0f;
+    f.latAccelMps2 = float(body.lateralAccel) / 4096.0f;
+    f.verticalVelMps = float(body.velocity[2]) / 4096.0f;
+
+    if (body.driveClass == 1) {
+        f.drivetrainClass = LH_GT2_DRIVETRAIN_FF;
+    } else if (body.driveClass >= 2) {
+        f.drivetrainClass = LH_GT2_DRIVETRAIN_AWD;
+    } else if (body.rearWeightFraction > 0x0850) {
+        f.drivetrainClass = LH_GT2_DRIVETRAIN_MR_RR;
+    } else {
+        f.drivetrainClass = LH_GT2_DRIVETRAIN_FR;
+    }
+
+    f.turboBlowOffTriggered = (body.boostCap != 0) && (body.blowOffState > 0) &&
+                              (body.blowOffState > 1 || body.turboSpoolMax > 0x0400);
+
+    for (size_t i = 0; i < 4; ++i) {
+        const sim::Wheel& w = body.wheels[i];
+        f.wheels[i].grounded = (w.load > 0) && ((w.contactFlags & 1u) == 0u);
+        f.wheels[i].surfaceKind = MapGt2WheelSurface(w.surface);
+        f.wheels[i].skidLevel = std::clamp(float(w.skidLevel) / 255.0f, 0.0f, 1.0f);
+    }
+
+    constexpr float kTwoPiOver4096 = 6.28318530717958647692f / 4096.0f;
+    const float ang = float(uint16_t(body.heading)) * kTwoPiOver4096;
+    const float s = std::sin(ang);
+    const float c = std::cos(ang);
+
+    if ((body.contactFlags & 1u) != 0u || body.wallScrape >= 0x0200) {
+        const float wx = +float(body.hitNormal1);
+        const float wy = -float(body.hitNormal0);
+        float lx = wx * c + wy * s;
+        float lz = wx * (-s) + wy * c;
+        if (std::hypot(lx, lz) < 1e-3f) {
+            static constexpr float kCornerDir[4][2] = {
+                {-0.7071f, +0.7071f}, {+0.7071f, +0.7071f},
+                {-0.7071f, -0.7071f}, {+0.7071f, -0.7071f}
+            };
+            const uint32_t cornerIdx = uint32_t(body.hitCorner) & 3u;
+            lx = kCornerDir[cornerIdx][0];
+            lz = kCornerDir[cornerIdx][1];
+        }
+        f.wallLocalX = lx;
+        f.wallLocalZ = lz;
+        f.hasWallContact = ((body.contactFlags & 1u) != 0u) && (body.wallImpact > 0);
+        f.wallImpactStrength = f.hasWallContact ? std::clamp(float(body.wallImpact) / 512.0f, 0.08f, 1.0f) : 0.0f;
+        f.isWallScrape = (body.wallScrape >= 0x0200) && (f.speedMps > 4.0f);
+    }
+
+    if ((body.contactFlags & 2u) != 0u && localCar < 16) {
+        const auto& contact = race.Contact();
+        int32_t bestFrac = 0x1000;
+        int8_t bestSide = -1;
+        for (size_t other = 0; other < race.CarCount() && other < 16; ++other) {
+            if (other == localCar) continue;
+            const size_t slotOtherInLocal = (other < localCar) ? other : (other - 1);
+            const size_t slotLocalInOther = (localCar < other) ? localCar : (localCar - 1);
+            const int16_t fracL = contact.fraction[localCar][slotOtherInLocal];
+            const int16_t fracO = contact.fraction[other][slotLocalInOther];
+            const int32_t minFrac = std::min<int32_t>(fracL, fracO);
+            if (minFrac >= bestFrac) continue;
+            bestFrac = minFrac;
+            if (fracL <= fracO && contact.side[localCar][slotOtherInLocal] >= 0 &&
+                contact.side[localCar][slotOtherInLocal] <= 3) {
+                bestSide = contact.side[localCar][slotOtherInLocal];
+            } else {
+                const int8_t sideO = contact.side[other][slotLocalInOther];
+                if (sideO >= 0 && sideO <= 3) {
+                    const float angO = float(uint16_t(race.CarAt(other).body.heading)) * kTwoPiOver4096;
+                    const float sO = std::sin(angO);
+                    const float cO = std::cos(angO);
+                    float nxO = 0.0f, nyO = 0.0f;
+                    switch (sideO) {
+                    case 0: nxO = -sO; nyO = +cO; break;
+                    case 1: nxO = +sO; nyO = -cO; break;
+                    case 2: nxO = -cO; nyO = -sO; break;
+                    case 3: nxO = +cO; nyO = +sO; break;
+                    default: break;
+                    }
+                    const float lx = (-nxO) * c + (-nyO) * s;
+                    const float lz = (-nxO) * (-s) + (-nyO) * c;
+                    if (std::abs(lx) >= std::abs(lz)) {
+                        bestSide = (lx >= 0.0f) ? 3 : 2;
+                    } else {
+                        bestSide = (lz >= 0.0f) ? 0 : 1;
+                    }
+                }
+            }
+        }
+        if (bestSide >= 0 && bestSide <= 3) {
+            float dvMps = 0.0f;
+            if (hasPrevVel) {
+                const float dx = float(body.velocity[0] - prevVel[0]) / 4096.0f;
+                const float dy = float(body.velocity[1] - prevVel[1]) / 4096.0f;
+                dvMps = std::hypot(dx, dy);
+            }
+            f.hasCarContact = true;
+            f.carContactSide = bestSide;
+            f.carContactStrength = std::clamp(
+                std::max(float(body.wallImpact) / 512.0f, dvMps / 12.0f), 0.15f, 1.0f);
+        }
+    }
+
+    const int rawLap = body.lap - ((body.flags78D & 2u) ? 1 : 0);
+    f.lap = (rawLap < 1) ? 1 : rawLap;
+    f.raceFinished = (body.finishFlag != 0);
+    return f;
 }
 
 } // namespace
@@ -585,7 +737,16 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
     };
     gt2::vr::BrakeReverse vrBrakeReverse;
     uint32_t vrControlsHeld = 0;
+    int8_t lhPendingOnlineCountdown = -1;
+    int8_t lhOnlineLightCounter = 3;
+    int32_t lhPrevVel[3] = {0, 0, 0};
+    bool lhHasPrevVel = false;
+    LH_GT2_ResetRaceState();
     auto resetRace = [&] {
+        LH_GT2_ResetRaceState();
+        lhPendingOnlineCountdown = -1;
+        lhOnlineLightCounter = 3;
+        lhHasPrevVel = false;
         resultsStarted.reset();
         vrBrakeReverse.Reset(); vrControlsHeld = 0;
         previous.valid = false;
@@ -890,7 +1051,15 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
             for (const auto& event : online->TakeEvents()) {
                 if (event.kind == net::EventKind::Sound && uint32_t(event.a) == 0x800189C4u) {
                     if (raceAudio) raceAudio->StartLight(event.b);
-                    if (event.b) { raceMusic.request = raceMusic.raceTrack; raceMusic.loop = 1; }
+                    if (event.b) {
+                        raceMusic.request = raceMusic.raceTrack;
+                        raceMusic.loop = 1;
+                        lhPendingOnlineCountdown = 0;
+                        lhOnlineLightCounter = 3;
+                    } else {
+                        lhPendingOnlineCountdown = lhOnlineLightCounter;
+                        if (lhOnlineLightCounter > 1) lhOnlineLightCounter--;
+                    }
                 }
             }
         }
@@ -1305,6 +1474,18 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
             raceAudio->SetPaused(phase != Phase::kRacing || (replaying && replayOver()));
             raceAudio->SetDriving(phase == Phase::kRacing && !(replaying && replayOver()) && (!online || online->Active()));
         }
+        const bool lhDrivingAllowed =
+            (phase == Phase::kRacing) &&
+            !replaying &&
+            (data.constants.flag800A951C == 0) &&
+            !config.attractShell &&
+            !activeOptions.aiPlayer &&
+            (!online || online->Active()) &&
+            (race.CarAt(localCar).body.controlClass != 2);
+        if (!lhDrivingAllowed) {
+            LH_GT2_StopAllSustained();
+            lhHasPrevVel = false;
+        }
         if (phase != Phase::kPaused) hudSubFrame = frame & 0xF;
         if (online) {
             accumulator = online->CanPredict() ? stepSeconds * 4 : 0;
@@ -1442,6 +1623,13 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
                 for (size_t i = 0; i < race.CarCount(); i++) previous.wheels[i] = race.Wheels(i);
             }
             if (particles) smoke.Update(); // 0x80016978 from BeginFrame, before the physics of the frame
+            const int16_t lhPrevStartTimer = race.Shell().State().startTimer;
+            {
+                const sim::CarBody& preBody = race.CarAt(localCar).body;
+                lhPrevVel[0] = preBody.velocity[0];
+                lhPrevVel[1] = preBody.velocity[1];
+                lhPrevVel[2] = preBody.velocity[2];
+            }
             const uint32_t buttons[2] = {enterPressedForShell, enterPressedForShell};
             if (online) {
                 if(std::getenv("GT2_EMOTE_INPUT_AUDIT")) {
@@ -1453,6 +1641,24 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
                 online->Predict(pads[localCar]);
             }
             else race.Step(pads.data(), buttons);
+            {
+                int8_t lhCountdown = -1;
+                if (online) {
+                    lhCountdown = lhPendingOnlineCountdown;
+                    lhPendingOnlineCountdown = -1;
+                } else {
+                    const int16_t curStartTimer = race.Shell().State().startTimer;
+                    if (lhPrevStartTimer >= 420 && curStartTimer < 420) lhCountdown = 3;
+                    else if (lhPrevStartTimer >= 360 && curStartTimer < 360) lhCountdown = 2;
+                    else if (lhPrevStartTimer >= 300 && curStartTimer < 300) lhCountdown = 1;
+                    else if (lhPrevStartTimer >= 240 && curStartTimer < 240) lhCountdown = 0;
+                }
+                const LH_GT2_TelemetryFrame lhFrame = BuildLibreHapticsFrame(
+                    race, localCar, lhDrivingAllowed, float(stepSeconds),
+                    lhCountdown, int(activeOptions.laps), lhPrevVel, lhHasPrevVel);
+                LH_GT2_Tick(&lhFrame);
+                lhHasPrevVel = lhDrivingAllowed;
+            }
             wheelShiftHint.Tick(race.WheelDirectionBlocked(localCar), race.CarAt(localCar).body.gear, !replaying && phase == Phase::kRacing);
             {
                 const auto& b = race.CarAt(localCar).body;
@@ -2362,6 +2568,7 @@ RaceViewResult RunRaceView(GameWindow& window, Panels* panels, const DiscImage& 
     result.steps = std::max(result.steps, steps);
     writeReplay(); // --replay-out when the race was left before the recorder's end
     if (exitFade && !shownItems.empty()) PlayTitleExitFade(window, shownItems, shownScene); // the scene's resources still alive
+    LH_GT2_StopAllSustained();
     window.SetDrivingActive(false);
     window.SetOnlineEmotes(false);
     window.BlockMenuInputUntilRelease();

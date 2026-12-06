@@ -130,3 +130,10 @@ build_macos/
 !docs/images/issue-161-before-after.png
 
 !docs/images/arcade-16-cars-seattle.png
+
+# LibreHaptics staged APK, test binaries, and local signing config
+/GT2VR-*.apk
+/GT2VR-*.apk.sha256
+/build_test_lh_gt2vr
+/keystore.properties
+/android/keystore.properties

@@ -16,6 +16,7 @@
 #include "game/shell/title_options.h"
 #include "game/shell/shared_vr_settings.h"
 #include "platform/os/paths.h"
+#include "VrLibreHaptics.h"
 
 namespace {
 inline constexpr const char* kInitialSettings = R"settings(# gt2game settings (written by the title's options; the career save keeps the original options too)
@@ -50,6 +51,12 @@ vr_near_mm=50
 vr_seat_x=0
 vr_seat_y=0
 vr_seat_z=0
+lh_enabled=1
+lh_intensity=1.0
+lh_engine_intensity=0.65
+lh_ems_enabled=1
+lh_udp_host=127.0.0.1
+lh_udp_port=19800
 )settings";
 inline constexpr const char* kInitialOverlay = R"settings(# Live overlay preferences; separate from earned progress.
 frame_rate=display
@@ -101,9 +108,18 @@ vr_refresh=72
 unlock_sim_events=0
 )settings";
 void Command(android_app*, int32_t command) {
-    if (command == APP_CMD_RESUME) gt2game::android::SetResumed(true);
-    if (command == APP_CMD_PAUSE) gt2game::android::SetResumed(false);
-    if (command == APP_CMD_DESTROY) gt2game::android::RequestQuit();
+    if (command == APP_CMD_RESUME) {
+        gt2game::android::SetResumed(true);
+        LH_GT2_SetPaused(false);
+    }
+    if (command == APP_CMD_PAUSE || command == APP_CMD_STOP) {
+        if (command == APP_CMD_PAUSE) gt2game::android::SetResumed(false);
+        LH_GT2_SetPaused(true);
+    }
+    if (command == APP_CMD_DESTROY) {
+        LH_GT2_SetPaused(true);
+        gt2game::android::RequestQuit();
+    }
 }
 int32_t Input(android_app*, AInputEvent* event) {
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
@@ -180,6 +196,18 @@ void android_main(android_app* app) {
                             writeSettings("settings.txt", kInitialSettings);
                             writeSettings("settings.txt.overlay", kInitialOverlay);
                         }
+                        {
+                            LH_GT2_Config lhCfg;
+                            LH_GT2_DefaultConfig(&lhCfg);
+                            const std::string discSettings = (saves / "settings.txt").string();
+                            const std::string vrSettings = (gt2::os::SavesDir() / "vr-settings.txt").string();
+                            const std::string lhConfig = (gt2::os::SavesDir() / "lh_config.txt").string();
+                            (void)LH_GT2_LoadConfigFromFile(discSettings.c_str(), &lhCfg);
+                            (void)LH_GT2_LoadConfigFromFile(vrSettings.c_str(), &lhCfg);
+                            (void)LH_GT2_LoadConfigFromFile(lhConfig.c_str(), &lhCfg);
+                            LH_GT2_LoadConfigFromEnv(&lhCfg);
+                            LH_GT2_ApplyConfig(&lhCfg);
+                        }
                         auto args = gt2game::InstalledDiscArguments("gt2game", root, gt2::os::SavesDir(), mode);
                         args.push_back("--vr");
                         std::vector<char*> argv;
@@ -207,4 +235,5 @@ void android_main(android_app* app) {
     }
     gt2game::android::RequestQuit();
     if (game.joinable()) game.join();
+    LH_GT2_Shutdown();
 }

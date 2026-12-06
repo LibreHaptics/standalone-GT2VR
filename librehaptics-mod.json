@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 3,
+  "id": "standalone-GT2VR",
+  "name": "Gran Turismo 2 VR (GT2 VR)",
+  "version": "1.1.1.1",
+  "author": "LibreHaptics / GT2 PC & VR contributors",
+  "description": "Gran Turismo 2 VR for Meta Quest 3 and 3S with native sim-racing haptics. Feel engine RPM rumble, rev limiter cuts, gear shifts, turbo blow-off, 4-sided car impacts, directional wall collisions and scrapes, left/right kerbs, gravel/grass/sand surfaces, jump landings, heavy braking, tyre skid, acceleration G-force, and race signals.",
+  "protocols": ["LH Native"],
+  "categories": ["standalone"],
+  "targets": {
+    "standalone": {
+      "androidPackageName": "io.github.gt2pc.quest",
+      "launchAfterInstall": true,
+      "detection": {
+        "matchMode": "all",
+        "versionSource": "auto",
+        "rules": [
+          {
+            "type": "apk",
+            "packageName": "io.github.gt2pc.quest"
+          }
+        ]
+      },
+      "install": {
+        "steps": [
+          {
+            "kind": "apk",
+            "fileName": "GT2VR-1.1.1.1-arm64.apk",
+            "assetPattern": "GT2VR-*-arm64.apk",
+            "downloadUrl": "",
+            "sha256": "",
+            "requiresUninstallOnSignatureMismatch": true
+          }
+        ]
+      },
+      "uninstall": {
+        "uninstallApk": true,
+        "removeLocalPack": true,
+        "deleteTrackedFiles": true,
+        "preservePaths": ["/sdcard/Android/data/io.github.gt2pc.quest/files"]
+      }
+    }
+  }
+}

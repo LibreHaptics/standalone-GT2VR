@@ -3,6 +3,12 @@
     <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="true"/>
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <queries>
+        <package android:name="org.librehaptics.player.quest"/>
+        <intent>
+            <action android:name="org.librehaptics.player.quest.BIND_LOOM_SERVICE"/>
+        </intent>
+    </queries>
     <application android:allowBackup="false" android:label="GT2 VR" android:hasCode="true">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s"/>
         <activity android:name=".GT2Activity" android:exported="true" android:launchMode="singleTask"
