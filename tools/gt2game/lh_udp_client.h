@@ -33,7 +33,7 @@ extern "C" {
 
 #define LH_UDP_DEFAULT_HOST      "127.0.0.1"
 #define LH_UDP_DEFAULT_PORT      19800
-#define LH_UDP_MAX_BATCH_PACKETS 22
+#define LH_UDP_MAX_BATCH_PACKETS 8
 #define LH_PACKET_SIZE_BYTES     64
 #define LH_MAX_GAME_ID_BYTES     24
 
@@ -236,10 +236,12 @@ LH_UDP_API void lh_udp_reset_stats(void);
 #include <cmath>
 #include <cstring>
 #define LH_ISFINITE(x) std::isfinite(x)
+#define LH_SQRTF(x)    std::sqrt(x)
 #else
 #include <math.h>
 #include <string.h>
 #define LH_ISFINITE(x) isfinite(x)
+#define LH_SQRTF(x)    sqrtf(x)
 #endif
 
 static inline float lh_sanitize_clamp(float v, float lo, float hi, float fallback) {
@@ -270,7 +272,7 @@ static inline LH_EventPacket lh_make_parametric(
     pkt.bus_id = bus_id;
     pkt.payload_type = (uint8_t)LH_PAYLOAD_PARAMETRIC;
     pkt.zone_hint = zone_hint;
-    pkt.flags = flags;
+    pkt.flags = (uint16_t)(flags & ~(uint16_t)LH_FLAG_PENETRATION);
     pkt.entry_pos[0] = LH_ISFINITE(x) ? x : 0.0f;
     pkt.entry_pos[1] = LH_ISFINITE(y) ? y : 0.0f;
     pkt.entry_pos[2] = LH_ISFINITE(z) ? z : 1.0f;
@@ -282,6 +284,69 @@ static inline LH_EventPacket lh_make_parametric(
     pkt.payload.synth.decay_ms = lh_sanitize_clamp(decay_ms, 1.0f, 10000.0f, 95.0f);
     pkt.payload.synth.wave_shape = wave_shape;
     pkt.payload.synth.effect_hash = effect_hash;
+    return pkt;
+}
+
+static inline LH_EventPacket lh_make_penetration_packet(
+    float       entry_x,
+    float       entry_y,
+    float       entry_z,
+    float       exit_dir_x,
+    float       exit_dir_y,
+    float       exit_dir_z,
+    float       depth,
+    float       exit_energy,
+    float       spread_radius,
+    LH_BusID    bus,
+    LH_ZoneHint zone,
+    uint16_t    flags)
+{
+    LH_EventPacket pkt;
+    float sx, sy, sz;
+    float dx, dy, dz, len2, inv_len;
+
+    memset(&pkt, 0, sizeof(pkt));
+    sx = LH_ISFINITE(entry_x) ? entry_x : 0.0f;
+    sy = LH_ISFINITE(entry_y) ? entry_y : 0.0f;
+    sz = LH_ISFINITE(entry_z) ? entry_z : 1.0f;
+
+    if (LH_ISFINITE(exit_dir_x) && LH_ISFINITE(exit_dir_y) && LH_ISFINITE(exit_dir_z)) {
+        dx = exit_dir_x;
+        dy = exit_dir_y;
+        dz = exit_dir_z;
+        len2 = dx * dx + dy * dy + dz * dz;
+    } else {
+        dx = 0.0f;
+        dy = 0.0f;
+        dz = 0.0f;
+        len2 = 0.0f;
+    }
+
+    if (len2 > 1e-8f) {
+        inv_len = 1.0f / LH_SQRTF(len2);
+        dx *= inv_len;
+        dy *= inv_len;
+        dz *= inv_len;
+    } else {
+        dx = 0.0f;
+        dy = 0.0f;
+        dz = (sz >= 0.0f) ? -1.0f : 1.0f;
+    }
+
+    pkt.bus_id = (uint8_t)bus;
+    pkt.payload_type = (uint8_t)LH_PAYLOAD_PARAMETRIC;
+    pkt.zone_hint = (uint8_t)zone;
+    pkt.flags = (uint16_t)(flags | (uint16_t)LH_FLAG_PENETRATION);
+    pkt.entry_pos[0] = sx;
+    pkt.entry_pos[1] = sy;
+    pkt.entry_pos[2] = sz;
+    pkt.spread_radius = lh_sanitize_clamp(spread_radius, 0.05f, 2.50f, 0.16f);
+    pkt.payload.trajectory.exit_dir[0] = dx;
+    pkt.payload.trajectory.exit_dir[1] = dy;
+    pkt.payload.trajectory.exit_dir[2] = dz;
+    pkt.payload.trajectory.penetration_depth = lh_sanitize_clamp(depth, 0.05f, 1.0f, 0.75f);
+    pkt.payload.trajectory.exit_energy = lh_sanitize_clamp(exit_energy, 0.10f, 2.0f, 0.75f);
+    /* Bytes 0x38..0x3F remain strictly zeroed */
     return pkt;
 }
 
@@ -490,10 +555,17 @@ bool lh_udp_send_batch(const LH_EventPacket *packets, size_t count) {
                 dst.sequence_id = __atomic_add_fetch(&g_lh_udp_seq, 1u, __ATOMIC_RELAXED);
             }
             if (dst.payload_type == (uint8_t)LH_PAYLOAD_PARAMETRIC && !is_stop) {
-                float scaled = dst.payload.synth.energy * intensity;
-                if (!LH_ISFINITE(scaled) || scaled < 0.0f) scaled = 0.0f;
-                if (scaled > 2.0f) scaled = 2.0f;
-                dst.payload.synth.energy = scaled;
+                if ((dst.flags & (uint16_t)LH_FLAG_PENETRATION) != 0u) {
+                    float scaled_exit = dst.payload.trajectory.exit_energy * intensity;
+                    if (!LH_ISFINITE(scaled_exit) || scaled_exit < 0.0f) scaled_exit = 0.0f;
+                    if (scaled_exit > 2.0f) scaled_exit = 2.0f;
+                    dst.payload.trajectory.exit_energy = scaled_exit;
+                } else {
+                    float scaled = dst.payload.synth.energy * intensity;
+                    if (!LH_ISFINITE(scaled) || scaled < 0.0f) scaled = 0.0f;
+                    if (scaled > 2.0f) scaled = 2.0f;
+                    dst.payload.synth.energy = scaled;
+                }
             }
             wire[chunk_len++] = dst;
         }

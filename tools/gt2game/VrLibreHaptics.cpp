@@ -19,7 +19,7 @@ namespace {
 
 constexpr float kDefaultIntensity       = 1.0f;
 constexpr float kDefaultEngineIntensity = 0.65f;
-constexpr int   kSustainedChannelCount  = 12;
+constexpr int   kSustainedChannelCount  = 13;
 
 struct SustainedChannelDef {
     uint32_t    bit;
@@ -48,6 +48,7 @@ struct EffectHashes {
     uint32_t tyreSkidLeft;
     uint32_t tyreSkidRight;
     uint32_t accelPull;
+    uint32_t corneringG;
     uint32_t raceCountdownBeep;
     uint32_t raceStartGo;
     uint32_t lapComplete;
@@ -85,6 +86,7 @@ void EnsureHashesInitialized() {
     g_hashes.tyreSkidLeft      = lh_fnv1a_hash("TyreSkid_Left");
     g_hashes.tyreSkidRight     = lh_fnv1a_hash("TyreSkid_Right");
     g_hashes.accelPull         = lh_fnv1a_hash("AccelPull");
+    g_hashes.corneringG        = lh_fnv1a_hash("CorneringG");
     g_hashes.raceCountdownBeep = lh_fnv1a_hash("RaceCountdownBeep");
     g_hashes.raceStartGo       = lh_fnv1a_hash("RaceStartGo");
     g_hashes.lapComplete       = lh_fnv1a_hash("LapComplete");
@@ -103,6 +105,7 @@ void EnsureHashesInitialized() {
     g_sustainedDefs[9]  = {LH_GT2_SUSTAINED_TYRE_SKID_L,    "TyreSkid_Left",    g_hashes.tyreSkidLeft};
     g_sustainedDefs[10] = {LH_GT2_SUSTAINED_TYRE_SKID_R,    "TyreSkid_Right",   g_hashes.tyreSkidRight};
     g_sustainedDefs[11] = {LH_GT2_SUSTAINED_ACCEL_PULL,     "AccelPull",        g_hashes.accelPull};
+    g_sustainedDefs[12] = {LH_GT2_SUSTAINED_CORNERING_G,    "CorneringG",       g_hashes.corneringG};
     g_hashes.initialized = true;
 }
 
@@ -144,11 +147,16 @@ struct PacketQueue {
 
     void FlushChunk() {
         if (count == 0) return;
-        if (g_captureCb) {
-            g_captureCb(items, count, g_captureUser);
-        }
-        if (!g_captureCb || g_captureAlsoSendUdp) {
-            (void)lh_udp_send_batch(items, count);
+        size_t offset = 0;
+        while (offset < count) {
+            const size_t chunk = std::min(count - offset, static_cast<size_t>(LH_UDP_MAX_BATCH_PACKETS));
+            if (g_captureCb) {
+                g_captureCb(items + offset, chunk, g_captureUser);
+            }
+            if (!g_captureCb || g_captureAlsoSendUdp) {
+                (void)lh_udp_send_batch(items + offset, chunk);
+            }
+            offset += chunk;
         }
         count = 0;
     }
@@ -161,13 +169,10 @@ struct PacketQueue {
             }
             return;
         }
-        const size_t currentInBatch = count % LH_UDP_MAX_BATCH_PACKETS;
-        if (count >= kMaxTickQueuePackets ||
-            (currentInBatch != 0 && currentInBatch + n > LH_UDP_MAX_BATCH_PACKETS)) {
+        if (count >= LH_UDP_MAX_BATCH_PACKETS || count + n > LH_UDP_MAX_BATCH_PACKETS) {
             FlushChunk();
         }
         for (size_t i = 0; i < n; ++i) {
-            if (count >= kMaxTickQueuePackets) FlushChunk();
             items[count++] = pkts[i];
         }
     }
@@ -320,14 +325,16 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
             spread = 0.90f;
             posY = -0.25f;
         }
-        const float energy = ClampF((0.06f + 0.09f * rpmRatio + 0.13f * load) * g_cfg.engineIntensity, 0.01f, 0.56f);
+        const float rawEngine = 0.20f + 0.14f * rpmRatio + 0.18f * load;
+        const float energyFloor = (g_cfg.engineIntensity >= 0.50f) ? 0.13f : 0.04f;
+        const float energy = ClampF(rawEngine * g_cfg.engineIntensity, energyFloor, 0.65f);
         const float freqHz = 22.0f + 98.0f * rpmRatio;
-        const uint8_t wave = (rpmRatio > 0.65f) ? (uint8_t)LH_WAVE_TRIANGLE : (uint8_t)LH_WAVE_SINE;
+        const uint8_t wave = (uint8_t)LH_WAVE_TRIANGLE;
         const uint16_t flags = (uint16_t)(LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED);
 
         newMask |= LH_GT2_SUSTAINED_ENGINE_RUMBLE;
         q.PushOne(lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, flags,
-                                     0.0f, posY, -0.95f, spread, energy, 0.30f, freqHz, 0.0f, 75.0f,
+                                     0.0f, posY, -0.95f, spread, energy, 0.20f, freqHz, 0.0f, 85.0f,
                                      wave, g_hashes.engineRumble));
     }
 
@@ -337,13 +344,13 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
         const float freqHz = 105.0f + 30.0f * rpmRatio;
         LH_EventPacket pkts[3] = {
             lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
-                               0.0f, 0.25f, -0.95f, 0.55f, 0.38f, 0.85f, freqHz, -15.0f, 35.0f,
+                               0.0f, 0.25f, -0.95f, 0.55f, 0.38f, 0.85f, freqHz, -15.0f, 75.0f,
                                LH_WAVE_SQUARE, g_hashes.engineRedline),
             lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_ARM_LEFT, flags,
-                               -1.40f, 0.35f, 0.25f, 0.25f, 0.16f, 0.75f, freqHz, -15.0f, 35.0f,
+                               -1.40f, 0.35f, 0.25f, 0.25f, 0.16f, 0.75f, freqHz, -15.0f, 45.0f,
                                LH_WAVE_SQUARE, g_hashes.engineRedline),
             lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_ARM_RIGHT, flags,
-                               +1.40f, 0.35f, 0.25f, 0.25f, 0.16f, 0.75f, freqHz, -15.0f, 35.0f,
+                               +1.40f, 0.35f, 0.25f, 0.25f, 0.16f, 0.75f, freqHz, -15.0f, 45.0f,
                                LH_WAVE_SQUARE, g_hashes.engineRedline)
         };
         q.PushGroup(pkts, 3u);
@@ -357,12 +364,12 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
             g_state.lastUpshiftMs = g_state.simTimeMs;
             const float throt = ClampF(f.throttle, 0.0f, 1.0f);
             const bool hardShift = (throt > 0.70f && rpmRatio > 0.78f);
-            const uint16_t flags = (uint16_t)(LH_FLAG_ACTIVE_BRAKING | EmsFlag(hardShift));
+            const uint16_t flags = (uint16_t)(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS);
             const float energy = 0.26f + 0.22f * throt + 0.14f * rpmRatio;
             const float freqHz = 52.0f + 26.0f * rpmRatio;
             q.PushOne(lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
                                          0.0f, -0.15f, -0.95f, 0.65f, energy, hardShift ? 0.90f : 0.75f,
-                                         freqHz, -12.0f, 65.0f,
+                                         freqHz, -12.0f, 90.0f,
                                          hardShift ? LH_WAVE_IMPULSE : LH_WAVE_SINE, g_hashes.gearUpshift));
         } else if (g_state.lastForwardGear >= 2 && f.gear < g_state.lastForwardGear &&
                    (g_state.simTimeMs - g_state.lastDownshiftMs) >= 140.0) {
@@ -373,7 +380,7 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
             const float freqHz = 62.0f + 23.0f * rpmRatio;
             q.PushOne(lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
                                          0.0f, -0.10f, +0.90f, 0.55f, energy, 0.70f,
-                                         freqHz, +12.0f, 55.0f, LH_WAVE_SINE, g_hashes.gearDownshift));
+                                         freqHz, +12.0f, 85.0f, LH_WAVE_SINE, g_hashes.gearDownshift));
         }
         g_state.lastForwardGear = f.gear;
     }
@@ -401,7 +408,9 @@ void SynthesizeCollisions(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uint32
                 {+1.0f, 0.05f,  0.0f}  /* 3: Right flank (pure unit cylinder) */
             };
             const bool heavy = (s >= 0.55f);
-            uint16_t flags = heavy ? (uint16_t)(LH_FLAG_ACTIVE_BRAKING | EmsFlag(true)) : (uint16_t)LH_FLAG_SUPPRESS_EMS;
+            uint16_t flags = static_cast<uint16_t>(
+                LH_FLAG_SUPPRESS_EMS |
+                (heavy ? static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING) : 0u));
             if (s >= 0.85f) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
 
             const float energy = 0.22f + 0.78f * s;
@@ -434,7 +443,9 @@ void SynthesizeCollisions(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uint32
             uz = 1.0f;
         }
         const bool heavy = (s >= 0.50f);
-        uint16_t flags = heavy ? (uint16_t)(LH_FLAG_ACTIVE_BRAKING | EmsFlag(true)) : (uint16_t)LH_FLAG_SUPPRESS_EMS;
+        uint16_t flags = static_cast<uint16_t>(
+            LH_FLAG_SUPPRESS_EMS |
+            (heavy ? static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING) : 0u));
         if (s >= 0.85f) flags |= (uint16_t)LH_FLAG_BYPASS_LIMITER;
 
         const float energy = 0.25f + 0.85f * s;
@@ -514,24 +525,24 @@ void SynthesizeSurfacesAndDynamics(const LH_GT2_TelemetryFrame &f, float dtSec, 
             else if (f.wheels[w].surfaceKind == LH_GT2_SURFACE_SAND) sandCount++;
         }
         const float looseSpeedNorm = ClampF((f.speedMps - 2.0f) / 40.0f, 0.0f, 1.0f);
-        auto emitLoose = [&](int count, uint32_t bit, uint32_t hash, float freqHz, float baseEnergy) {
+        auto emitLoose = [&](int count, uint32_t bit, uint32_t hash, float freqHz, float baseEnergy, float floorE, float ceilE) {
             if (count <= 0) return;
             newMask |= bit;
-            const float wheelFactor = 0.40f + 0.15f * static_cast<float>(count);
-            const float energy = (baseEnergy + 0.18f * looseSpeedNorm) * wheelFactor;
+            const float wheelFactor = 0.60f + 0.10f * static_cast<float>(count);
+            const float energy = ClampF((baseEnergy + 0.14f * looseSpeedNorm) * wheelFactor, floorE, ceilE);
             LH_EventPacket pkts[2] = {
                 lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, sustainedFlags,
-                                   0.0f, -0.45f, -0.85f, 0.90f, energy, 0.45f, freqHz, 0.0f, 80.0f,
+                                   0.0f, -0.45f, -0.85f, 0.90f, energy, 0.40f, freqHz, 0.0f, 80.0f,
                                    LH_WAVE_NOISE, hash),
                 lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_FEET, sustainedFlags,
-                                   0.0f, -1.25f, 0.0f, 0.60f, energy * 0.85f, 0.45f, freqHz, 0.0f, 80.0f,
+                                   0.0f, -1.25f, 0.0f, 0.60f, energy * 0.85f, 0.40f, freqHz, 0.0f, 80.0f,
                                    LH_WAVE_NOISE, hash)
             };
             q.PushGroup(pkts, 2u);
         };
-        emitLoose(gravelCount, LH_GT2_SUSTAINED_SURFACE_GRAVEL, g_hashes.surfaceGravel, 58.0f, 0.14f);
-        emitLoose(grassCount,  LH_GT2_SUSTAINED_SURFACE_GRASS,  g_hashes.surfaceGrass,  36.0f, 0.11f);
-        emitLoose(sandCount,   LH_GT2_SUSTAINED_SURFACE_SAND,   g_hashes.surfaceSand,   28.0f, 0.15f);
+        emitLoose(gravelCount, LH_GT2_SUSTAINED_SURFACE_GRAVEL, g_hashes.surfaceGravel, 58.0f, 0.22f, 0.16f, 0.36f);
+        emitLoose(grassCount,  LH_GT2_SUSTAINED_SURFACE_GRASS,  g_hashes.surfaceGrass,  36.0f, 0.20f, 0.14f, 0.28f);
+        emitLoose(sandCount,   LH_GT2_SUSTAINED_SURFACE_SAND,   g_hashes.surfaceSand,   28.0f, 0.22f, 0.16f, 0.38f);
     }
 
     /* Jump landing detection */
@@ -576,15 +587,15 @@ void SynthesizeSurfacesAndDynamics(const LH_GT2_TelemetryFrame &f, float dtSec, 
         newMask |= LH_GT2_SUSTAINED_BRAKE_LOCKUP;
         const float decelStrength = ClampF((-f.longAccelMps2 - 5.5f) / 10.0f, 0.0f, 1.0f);
         const float lockStrength = std::max(decelStrength, frontSkid);
-        const float energy = 0.12f + 0.26f * lockStrength;
+        const float energy = ClampF(0.18f + 0.27f * lockStrength, 0.18f, 0.45f);
         const float freqHz = 48.0f + 24.0f * lockStrength;
         LH_EventPacket pkts[2] = {
             lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, sustainedFlags,
-                               0.0f, 0.25f, +0.95f, 0.65f, energy, 0.60f, freqHz, 0.0f, 75.0f,
-                               LH_WAVE_TRIANGLE, g_hashes.brakeLockup),
+                               0.0f, 0.25f, +0.95f, 0.65f, energy, 0.60f, freqHz, 0.0f, 80.0f,
+                               LH_WAVE_SQUARE, g_hashes.brakeLockup),
             lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_FEET, sustainedFlags,
-                               0.0f, -1.25f, 0.25f, 0.45f, energy * 0.80f, 0.60f, freqHz, 0.0f, 75.0f,
-                               LH_WAVE_TRIANGLE, g_hashes.brakeLockup)
+                               0.0f, -1.25f, 0.25f, 0.45f, energy * 0.80f, 0.60f, freqHz, 0.0f, 80.0f,
+                               LH_WAVE_SQUARE, g_hashes.brakeLockup)
         };
         q.PushGroup(pkts, 2u);
     }
@@ -606,16 +617,16 @@ void SynthesizeSurfacesAndDynamics(const LH_GT2_TelemetryFrame &f, float dtSec, 
         auto emitSkid = [&](float skid, float signX, uint32_t bit, uint32_t hash) {
             if (skid < 0.12f) return;
             newMask |= bit;
-            const float energy = 0.10f + 0.30f * skid;
+            const float energy = ClampF(0.16f + 0.29f * skid, 0.16f, 0.45f);
             const float freqHz = 82.0f + 43.0f * skid;
-            const uint8_t wave = (skid > 0.60f) ? (uint8_t)LH_WAVE_NOISE : (uint8_t)LH_WAVE_TRIANGLE;
+            const uint8_t wave = (uint8_t)LH_WAVE_NOISE;
             LH_EventPacket pkts[2] = {
                 lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, sustainedFlags,
-                                   0.90f * signX, -0.20f, 0.0f, 0.50f, energy, 0.50f, freqHz, 0.0f, 75.0f,
+                                   0.90f * signX, -0.20f, 0.0f, 0.50f, energy, 0.50f, freqHz, 0.0f, 80.0f,
                                    wave, hash),
                 lh_make_parametric(LH_BUS_ENVIRONMENT, (signX < 0.0f) ? LH_ZONE_ARM_LEFT : LH_ZONE_ARM_RIGHT,
                                    sustainedFlags, 1.40f * signX, 0.35f, 0.25f, 0.25f, energy * 0.65f, 0.50f,
-                                   freqHz, 0.0f, 75.0f, wave, hash)
+                                   freqHz, 0.0f, 80.0f, wave, hash)
             };
             q.PushGroup(pkts, 2u);
         };
@@ -623,22 +634,35 @@ void SynthesizeSurfacesAndDynamics(const LH_GT2_TelemetryFrame &f, float dtSec, 
         emitSkid(rightSkid, +1.0f, LH_GT2_SUSTAINED_TYRE_SKID_R, g_hashes.tyreSkidRight);
     }
 
-    /* Subtle launch / hard acceleration seatback push (energy <= 0.18) */
+    /* Hard acceleration seatback push */
     if (f.throttle >= 0.65f && f.longAccelMps2 >= 3.5f && f.speedMps >= 0.5f) {
         newMask |= LH_GT2_SUSTAINED_ACCEL_PULL;
         const float accelNorm = ClampF((f.longAccelMps2 - 3.5f) / 10.0f, 0.0f, 1.0f);
-        const float energy = ClampF(0.05f + 0.13f * accelNorm, 0.05f, 0.18f);
+        const float energy = ClampF(0.12f + 0.16f * accelNorm, 0.12f, 0.28f);
         q.PushOne(lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, sustainedFlags,
-                                     0.0f, 0.0f, -0.95f, 0.80f, energy, 0.25f, 26.0f, 0.0f, 80.0f,
+                                     0.0f, 0.0f, -0.95f, 0.80f, energy, 0.20f, 26.0f, 0.0f, 85.0f,
                                      LH_WAVE_SINE, g_hashes.accelPull));
+    }
+
+    /* Lateral cornering G-force rib pressure (> 3.5 m/s^2 -> opposite seat bolster side) */
+    if (std::isfinite(f.latAccelMps2) && std::fabs(f.latAccelMps2) > 3.5f && f.speedMps > 2.5f) {
+        newMask |= LH_GT2_SUSTAINED_CORNERING_G;
+        const float gNorm = ClampF((std::fabs(f.latAccelMps2) - 3.5f) / 8.5f, 0.0f, 1.0f);
+        const float energy = ClampF(0.12f + 0.22f * gNorm, 0.12f, 0.34f);
+        const float sideX = ClampF(-f.latAccelMps2 / 12.0f, -0.80f, 0.80f);
+        const float freqHz = 42.0f + 24.0f * gNorm;
+        q.PushOne(lh_make_parametric(LH_BUS_ENVIRONMENT, LH_ZONE_TORSO, sustainedFlags,
+                                     sideX, 0.05f, 0.25f, 0.55f, energy, 0.15f, freqHz, 0.0f, 85.0f,
+                                     LH_WAVE_TRIANGLE, g_hashes.corneringG));
     }
 }
 
 void SynthesizeRaceSignals(const LH_GT2_TelemetryFrame &f, PacketQueue &q) {
     if (f.countdownStep >= 1 && f.countdownStep <= 3) {
         if (f.countdownStep != g_state.lastCountdownStep) {
-            q.PushOne(lh_make_parametric(LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO, LH_FLAG_SUPPRESS_EMS,
-                                         0.0f, 0.45f, +0.95f, 0.55f, 0.35f, 0.70f, 110.0f, 0.0f, 65.0f,
+            q.PushOne(lh_make_parametric(LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO,
+                                         (uint16_t)(LH_FLAG_SUPPRESS_EMS | LH_FLAG_ACTIVE_BRAKING),
+                                         0.0f, 0.45f, +0.95f, 0.55f, 0.35f, 0.70f, 110.0f, 0.0f, 80.0f,
                                          LH_WAVE_SINE, g_hashes.raceCountdownBeep));
         }
         g_state.lastCountdownStep = f.countdownStep;

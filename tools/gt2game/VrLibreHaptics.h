@@ -47,7 +47,8 @@ typedef enum {
     LH_GT2_SUSTAINED_BRAKE_LOCKUP    = 1u << 8,
     LH_GT2_SUSTAINED_TYRE_SKID_L     = 1u << 9,
     LH_GT2_SUSTAINED_TYRE_SKID_R     = 1u << 10,
-    LH_GT2_SUSTAINED_ACCEL_PULL      = 1u << 11
+    LH_GT2_SUSTAINED_ACCEL_PULL      = 1u << 11,
+    LH_GT2_SUSTAINED_CORNERING_G     = 1u << 12
 } LH_GT2_SustainedBit;
 
 typedef struct {

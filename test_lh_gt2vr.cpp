@@ -263,7 +263,7 @@ void test_engine_rpm_redline_and_shifts() {
     LH_GT2_Tick(&f); /* +66.7 ms >= 65 ms -> fires */
     assert(FindByHash(log.packets, lh_fnv1a_hash("EngineRedline")).size() == 3);
 
-    /* Hard upshift (throttle > 0.70, rpmRatio > 0.78 -> PREFER_EMS) + 140 ms debounce */
+    /* Hard upshift (torso uses SUPPRESS_EMS + lifted decay >= 85 ms) + 140 ms debounce */
     f.revLimiterActive = false;
     log.packets.clear();
     f.gear = 3;
@@ -271,7 +271,8 @@ void test_engine_rpm_redline_and_shifts() {
     AssertAllParametricInvariants(log.packets);
     auto up = FindByHash(log.packets, lh_fnv1a_hash("GearUpshift"));
     assert(up.size() == 1);
-    assert((up[0].flags & LH_FLAG_PREFER_EMS) != 0);
+    assert((up[0].flags & LH_FLAG_SUPPRESS_EMS) != 0);
+    assert(up[0].payload.synth.decay_ms >= 85.0f);
 
     log.packets.clear();
     f.gear = 4; /* 33 ms later -> debounced */
@@ -361,7 +362,7 @@ void test_four_sided_car_contacts_and_ems() {
     LH_GT2_TelemetryFrame idle = MakeBaseDrivingFrame();
     for (int i = 0; i < 4; ++i) LH_GT2_Tick(&idle);
 
-    /* Heavy left-flank impact: pure (-1, y, 0) single packet + PREFER_EMS + BYPASS_LIMITER + SteeringJolt */
+    /* Heavy left-flank impact: pure (-1, y, 0) single torso SUPPRESS_EMS + BYPASS_LIMITER + SteeringJolt EMS */
     log.packets.clear();
     LH_GT2_TelemetryFrame heavy = MakeBaseDrivingFrame();
     heavy.hasCarContact = true;
@@ -374,7 +375,7 @@ void test_four_sided_car_contacts_and_ems() {
     assert(leftHeavy.size() == 1);
     assert(std::fabs(leftHeavy[0].entry_pos[0] + 1.0f) < 1e-4f);
     assert(std::fabs(leftHeavy[0].entry_pos[2]) < 1e-4f);
-    assert((leftHeavy[0].flags & LH_FLAG_PREFER_EMS) != 0);
+    assert((leftHeavy[0].flags & LH_FLAG_SUPPRESS_EMS) != 0);
     assert((leftHeavy[0].flags & LH_FLAG_BYPASS_LIMITER) != 0);
     auto jolt = FindByHash(log.packets, lh_fnv1a_hash("SteeringJolt"));
     assert(jolt.size() == 2);
@@ -413,7 +414,7 @@ void test_walls_kerbs_surfaces_skid_and_jump() {
     assert(std::fabs(cylLen - 1.0f) < 1e-4f);
     assert(std::fabs(wall[0].entry_pos[0] + 0.6f) < 1e-4f);
     assert(std::fabs(wall[0].entry_pos[2] - 0.8f) < 1e-4f);
-    assert((wall[0].flags & LH_FLAG_PREFER_EMS) != 0);
+    assert((wall[0].flags & LH_FLAG_SUPPRESS_EMS) != 0);
     assert(FindByHash(log.packets, lh_fnv1a_hash("SteeringJolt")).size() == 2);
     assert(FindByHash(log.packets, lh_fnv1a_hash("WallScrape_Left")).size() == 1);
 
@@ -475,7 +476,7 @@ void test_walls_kerbs_surfaces_skid_and_jump() {
     LH_GT2_Tick(&f);
     AssertAllParametricInvariants(log.packets);
     auto acc = FindByHash(log.packets, lh_fnv1a_hash("AccelPull"));
-    assert(acc.size() == 1 && acc[0].payload.synth.energy <= 0.181f);
+    assert(acc.size() == 1 && acc[0].payload.synth.energy >= 0.12f && acc[0].payload.synth.energy <= 0.281f);
 
     /* Short hop (< 120 ms) must NOT trigger JumpLanding */
     log.packets.clear();
@@ -711,6 +712,109 @@ void test_config_parser_and_udp_loopback() {
     close(rxSock);
 }
 
+void test_loom_v2_v3_tuning_cornering_and_batch_split() {
+    CaptureLog log;
+    InitForCapture(log, true, 0.65f);
+
+    /* 1. Lifted backgrounds > 0.12 at default config */
+    LH_GT2_TelemetryFrame f = MakeBaseDrivingFrame();
+    f.rpm = 1000.0f;
+    f.engineLoad = 0.05f;
+    f.wheels[0].surfaceKind = LH_GT2_SURFACE_GRASS;
+    f.brake = 0.70f;
+    f.longAccelMps2 = -8.0f;
+    f.wheels[0].skidLevel = 0.40f;
+    LH_GT2_Tick(&f);
+    AssertAllParametricInvariants(log.packets);
+
+    auto eng = FindByHash(log.packets, lh_fnv1a_hash("EngineRumble"));
+    assert(eng.size() == 1 && eng[0].payload.synth.energy >= 0.13f && eng[0].payload.synth.energy <= 0.34f);
+    assert(eng[0].payload.synth.wave_shape == LH_WAVE_TRIANGLE);
+    assert(std::fabs(eng[0].payload.synth.attack_sharpness - 0.20f) < 0.01f);
+
+    auto grass = FindByHash(log.packets, lh_fnv1a_hash("SurfaceGrass"));
+    assert(grass.size() == 2 && grass[0].payload.synth.energy >= 0.14f && grass[0].payload.synth.energy <= 0.28f);
+    assert(grass[0].payload.synth.wave_shape == LH_WAVE_NOISE);
+
+    auto brk = FindByHash(log.packets, lh_fnv1a_hash("BrakeLockup"));
+    assert(brk.size() == 2 && brk[0].payload.synth.energy >= 0.18f && brk[0].payload.synth.energy <= 0.45f);
+    assert(brk[0].payload.synth.wave_shape == LH_WAVE_SQUARE);
+
+    /* Separate non-kerb skid frame + throttle AccelPull */
+    log.packets.clear();
+    f.wheels[0].surfaceKind = LH_GT2_SURFACE_TARMAC;
+    f.wheels[0].skidLevel = 0.50f;
+    f.brake = 0.0f;
+    f.throttle = 0.90f;
+    f.longAccelMps2 = 6.0f;
+    LH_GT2_Tick(&f);
+    auto skid = FindByHash(log.packets, lh_fnv1a_hash("TyreSkid_Left"));
+    assert(skid.size() == 2 && skid[0].payload.synth.energy >= 0.16f && skid[0].payload.synth.energy <= 0.45f);
+    assert(skid[0].payload.synth.wave_shape == LH_WAVE_NOISE);
+    auto accel = FindByHash(log.packets, lh_fnv1a_hash("AccelPull"));
+    assert(accel.size() == 1 && accel[0].payload.synth.energy >= 0.12f && accel[0].payload.synth.energy <= 0.28f);
+    assert(std::fabs(accel[0].payload.synth.attack_sharpness - 0.20f) < 0.01f);
+
+    /* 2. CorneringG 13th sustained channel + opposite rib projection + StopByHash */
+    log.packets.clear();
+    f.latAccelMps2 = +9.0f; /* Right turn -> body presses against LEFT rib (-X) */
+    LH_GT2_Tick(&f);
+    auto cgL = FindByHash(log.packets, lh_fnv1a_hash("CorneringG"));
+    assert(cgL.size() == 1);
+    assert(cgL[0].entry_pos[0] < -0.5f && std::fabs(cgL[0].entry_pos[2] - 0.25f) < 0.01f);
+    assert(cgL[0].payload.synth.wave_shape == LH_WAVE_TRIANGLE);
+    assert(std::fabs(cgL[0].payload.synth.attack_sharpness - 0.15f) < 0.01f);
+    assert(cgL[0].payload.synth.energy >= 0.12f && cgL[0].payload.synth.energy <= 0.34f);
+    assert((LH_GT2_GetActiveSustainedMask() & LH_GT2_SUSTAINED_CORNERING_G) != 0u);
+
+    log.packets.clear();
+    f.latAccelMps2 = -9.0f; /* Left turn -> RIGHT rib (+X) */
+    LH_GT2_Tick(&f);
+    auto cgR = FindByHash(log.packets, lh_fnv1a_hash("CorneringG"));
+    assert(cgR.size() == 1 && cgR[0].entry_pos[0] > +0.5f);
+
+    log.packets.clear();
+    f.latAccelMps2 = 2.0f; /* Below 3.5 m/s^2 threshold -> StopByHash */
+    LH_GT2_Tick(&f);
+    assert((LH_GT2_GetActiveSustainedMask() & LH_GT2_SUSTAINED_CORNERING_G) == 0u);
+    assert(FindControlStops(log.packets, lh_fnv1a_hash("CorneringG")).size() == 1);
+
+    /* 3. Lifted one-shot decays + Redline/Countdown ACTIVE_BRAKING */
+    log.packets.clear();
+    f.revLimiterActive = true;
+    f.countdownStep = 3;
+    LH_GT2_Tick(&f);
+    auto red = FindByHash(log.packets, lh_fnv1a_hash("EngineRedline"));
+    assert(red.size() == 3 && red[0].payload.synth.decay_ms >= 75.0f && (red[0].flags & LH_FLAG_ACTIVE_BRAKING) != 0);
+    auto cdb = FindByHash(log.packets, lh_fnv1a_hash("RaceCountdownBeep"));
+    assert(cdb.size() == 1 && cdb[0].payload.synth.decay_ms >= 80.0f && (cdb[0].flags & LH_FLAG_ACTIVE_BRAKING) != 0);
+
+    /* 4. Simultaneous heavy load splits batches strictly <= LH_UDP_MAX_BATCH_PACKETS (8) */
+    log.packets.clear();
+    log.batchSizes.clear();
+    f.wheels[0].surfaceKind = LH_GT2_SURFACE_KERB;
+    f.wheels[1].surfaceKind = LH_GT2_SURFACE_GRAVEL;
+    f.wheels[2].surfaceKind = LH_GT2_SURFACE_GRASS;
+    f.wheels[3].surfaceKind = LH_GT2_SURFACE_SAND;
+    f.wheels[1].skidLevel = 0.6f;
+    f.wheels[2].skidLevel = 0.6f;
+    f.brake = 0.8f;
+    f.longAccelMps2 = -9.0f;
+    f.latAccelMps2 = 8.0f;
+    f.isWallScrape = true;
+    f.hasWallContact = true;
+    f.wallImpactStrength = 0.8f;
+    f.hasCarContact = true;
+    f.carContactSide = 2;
+    f.carContactStrength = 0.8f;
+    LH_GT2_Tick(&f);
+    assert(!log.batchSizes.empty());
+    assert(log.packets.size() > 8u);
+    for (size_t bs : log.batchSizes) {
+        assert(bs >= 1u && bs <= static_cast<size_t>(LH_UDP_MAX_BATCH_PACKETS));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -723,6 +827,7 @@ int main() {
     LH_TEST(walls_kerbs_surfaces_skid_and_jump);
     LH_TEST(race_signals_and_clean_silence);
     LH_TEST(config_parser_and_udp_loopback);
+    LH_TEST(loom_v2_v3_tuning_cornering_and_batch_split);
     std::printf("All %d test suites PASSED.\n", g_testsPassed);
     return 0;
 }
