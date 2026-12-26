@@ -57,6 +57,7 @@ typedef enum {
 
 typedef enum {
     LH_CONTROL_NONE            = 0,
+    LH_CONTROL_NOP             = 0,
     LH_CONTROL_SET_ACTIVE_GAME = 1,
     LH_CONTROL_STOP_BY_HASH    = 2
 } LH_ControlOp;
@@ -177,6 +178,10 @@ LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.synth.freq_glide_hz) == 0x30, 
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.synth.decay_ms) == 0x34, "decay_ms offset must be 0x34");
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.synth.wave_shape) == 0x38, "wave_shape offset must be 0x38");
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.synth.effect_hash) == 0x3C, "effect_hash offset must be 0x3C");
+LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.trajectory.exit_dir) == 0x24, "exit_dir offset must be 0x24");
+LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.trajectory.penetration_depth) == 0x30, "penetration_depth offset must be 0x30");
+LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.trajectory.exit_energy) == 0x34, "exit_energy offset must be 0x34");
+LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.trajectory.reserved) == 0x38, "trajectory.reserved offset must be 0x38");
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.control.control_op) == 0x24, "control_op offset must be 0x24");
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.control.data.game_id) == 0x28, "game_id offset must be 0x28");
 LH_STATIC_ASSERT(offsetof(LH_EventPacket, payload.control.data.stop.effect_hash) == 0x3C, "control stop effect_hash offset must be 0x3C");
@@ -336,11 +341,11 @@ static inline LH_EventPacket lh_make_penetration_packet(
     pkt.bus_id = (uint8_t)bus;
     pkt.payload_type = (uint8_t)LH_PAYLOAD_PARAMETRIC;
     pkt.zone_hint = (uint8_t)zone;
-    pkt.flags = (uint16_t)(flags | (uint16_t)LH_FLAG_PENETRATION);
+    pkt.flags = (uint16_t)((flags & ~(uint16_t)LH_FLAG_STOP_BY_HASH) | (uint16_t)LH_FLAG_PENETRATION);
     pkt.entry_pos[0] = sx;
     pkt.entry_pos[1] = sy;
     pkt.entry_pos[2] = sz;
-    pkt.spread_radius = lh_sanitize_clamp(spread_radius, 0.05f, 2.50f, 0.16f);
+    pkt.spread_radius = lh_sanitize_clamp(spread_radius, 0.01f, 2.50f, 0.16f);
     pkt.payload.trajectory.exit_dir[0] = dx;
     pkt.payload.trajectory.exit_dir[1] = dy;
     pkt.payload.trajectory.exit_dir[2] = dz;

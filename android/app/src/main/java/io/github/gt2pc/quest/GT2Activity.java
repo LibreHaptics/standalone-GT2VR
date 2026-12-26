@@ -15,6 +15,7 @@ import java.nio.channels.FileLock;
 public final class GT2Activity extends NativeActivity {
     private static final String TAG = "GT2VR";
     private static final String LH_PLAYER_PACKAGE = "org.librehaptics.player.quest";
+    private static final String LH_BIND_CLASS = "org.librehaptics.player.quest.LoomBindService";
     private static final String LH_BIND_ACTION = "org.librehaptics.player.quest.BIND_LOOM_SERVICE";
     private static final String LH_GAME_ID = "standalone-GT2VR";
 
@@ -32,6 +33,19 @@ public final class GT2Activity extends NativeActivity {
         public void onServiceDisconnected(ComponentName name) {
             Log.i(TAG, "LibreHaptics :loom_service disconnected");
         }
+
+        @Override
+        public void onBindingDied(ComponentName name) {
+            Log.w(TAG, "LibreHaptics :loom_service binding died - rebinding");
+            unbindLibreHapticsService();
+            bindLibreHapticsService();
+        }
+
+        @Override
+        public void onNullBinding(ComponentName name) {
+            Log.w(TAG, "LibreHaptics :loom_service returned null binding");
+            unbindLibreHapticsService();
+        }
     };
 
     private void bindLibreHapticsService() {
@@ -40,6 +54,7 @@ public final class GT2Activity extends NativeActivity {
         }
         try {
             Intent intent = new Intent(LH_BIND_ACTION);
+            intent.setComponent(new ComponentName(LH_PLAYER_PACKAGE, LH_BIND_CLASS));
             intent.setPackage(LH_PLAYER_PACKAGE);
             intent.putExtra("game_id", LH_GAME_ID);
             intent.putExtra("package_name", getPackageName());
@@ -85,6 +100,11 @@ public final class GT2Activity extends NativeActivity {
 
     @Override protected void onStart() {
         super.onStart();
+        bindLibreHapticsService();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
         bindLibreHapticsService();
     }
 

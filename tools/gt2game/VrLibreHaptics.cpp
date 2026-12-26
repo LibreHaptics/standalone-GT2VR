@@ -344,7 +344,7 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
         const float freqHz = 105.0f + 30.0f * rpmRatio;
         LH_EventPacket pkts[3] = {
             lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
-                               0.0f, 0.25f, -0.95f, 0.55f, 0.38f, 0.85f, freqHz, -15.0f, 75.0f,
+                               0.0f, 0.25f, -0.95f, 0.55f, 0.38f, 0.85f, freqHz, -15.0f, 95.0f,
                                LH_WAVE_SQUARE, g_hashes.engineRedline),
             lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_ARM_LEFT, flags,
                                -1.40f, 0.35f, 0.25f, 0.25f, 0.16f, 0.75f, freqHz, -15.0f, 45.0f,
@@ -369,7 +369,7 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
             const float freqHz = 52.0f + 26.0f * rpmRatio;
             q.PushOne(lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
                                          0.0f, -0.15f, -0.95f, 0.65f, energy, hardShift ? 0.90f : 0.75f,
-                                         freqHz, -12.0f, 90.0f,
+                                         freqHz, -12.0f, 95.0f,
                                          hardShift ? LH_WAVE_IMPULSE : LH_WAVE_SINE, g_hashes.gearUpshift));
         } else if (g_state.lastForwardGear >= 2 && f.gear < g_state.lastForwardGear &&
                    (g_state.simTimeMs - g_state.lastDownshiftMs) >= 140.0) {
@@ -380,7 +380,7 @@ void SynthesizeEngineAndGear(const LH_GT2_TelemetryFrame &f, PacketQueue &q, uin
             const float freqHz = 62.0f + 23.0f * rpmRatio;
             q.PushOne(lh_make_parametric(LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO, flags,
                                          0.0f, -0.10f, +0.90f, 0.55f, energy, 0.70f,
-                                         freqHz, +12.0f, 85.0f, LH_WAVE_SINE, g_hashes.gearDownshift));
+                                         freqHz, +12.0f, 95.0f, LH_WAVE_SINE, g_hashes.gearDownshift));
         }
         g_state.lastForwardGear = f.gear;
     }
@@ -662,7 +662,7 @@ void SynthesizeRaceSignals(const LH_GT2_TelemetryFrame &f, PacketQueue &q) {
         if (f.countdownStep != g_state.lastCountdownStep) {
             q.PushOne(lh_make_parametric(LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO,
                                          (uint16_t)(LH_FLAG_SUPPRESS_EMS | LH_FLAG_ACTIVE_BRAKING),
-                                         0.0f, 0.45f, +0.95f, 0.55f, 0.35f, 0.70f, 110.0f, 0.0f, 80.0f,
+                                         0.0f, 0.45f, +0.95f, 0.55f, 0.35f, 0.70f, 110.0f, 0.0f, 95.0f,
                                          LH_WAVE_SINE, g_hashes.raceCountdownBeep));
         }
         g_state.lastCountdownStep = f.countdownStep;
@@ -688,7 +688,7 @@ void SynthesizeRaceSignals(const LH_GT2_TelemetryFrame &f, PacketQueue &q) {
             q.PushOne(lh_make_parametric(LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO, LH_FLAG_SUPPRESS_EMS,
                                          0.0f, 0.45f, +0.95f, 0.55f, isFinal ? 0.52f : 0.40f, 0.75f,
                                          isFinal ? 145.0f : 120.0f, isFinal ? 18.0f : 10.0f,
-                                         isFinal ? 105.0f : 80.0f,
+                                         isFinal ? 105.0f : 95.0f,
                                          LH_WAVE_SINE, isFinal ? g_hashes.finalLap : g_hashes.lapComplete));
         }
         if (f.lap >= 1) {
